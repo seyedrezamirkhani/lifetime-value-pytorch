@@ -34,8 +34,6 @@ setup(
         'torch>=2.10,<3',
     ],
     extras_require={
-        'keras': ['keras>=3.16,<4'],
-        'jax': ['keras>=3.16,<4', 'jax>=0.12.1,<0.13'],
         'notebooks': [
             'ipykernel',
             'jupyterlab',
