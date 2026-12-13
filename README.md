@@ -2,7 +2,13 @@
 
 This repository implements the zero-inflated lognormal (ZILN) loss and expected-spend prediction in native PyTorch. The notebooks cover returning-customer classification and spend regression on Kaggle, and donation regression on KDD Cup 98.
 
-ZILN combines a point mass at zero with a lognormal distribution for positive spend. The model outputs a positive-spend logit, a lognormal location, and an unconstrained scale. [A Deep Probabilistic Model for Customer Lifetime Value Prediction](https://arxiv.org/abs/1912.07753) · [Google's original implementation](https://github.com/google/lifetime_value) · [TensorFlow 2.22 port](https://github.com/seyedrezamirkhani/lifetime_value) · [Keras 3 port](https://github.com/seyedrezamirkhani/lifetime-value-keras)
+ZILN combines a point mass at zero with a lognormal distribution for positive spend. The model outputs a positive-spend logit, a lognormal location, and an unconstrained scale. [A Deep Probabilistic Model for Customer Lifetime Value Prediction](https://arxiv.org/abs/1912.07753) · [Google's original implementation](https://github.com/google/lifetime_value)
+
+## Related implementations
+
+- [TensorFlow 2.22 baseline](https://github.com/seyedrezamirkhani/lifetime_value)
+- [Shared Keras 3 implementation with PyTorch and JAX backends](https://github.com/seyedrezamirkhani/lifetime-value-keras)
+- [Native JAX with Flax and Optax](https://github.com/seyedrezamirkhani/lifetime-value-jax)
 
 ## Release 0.3.0
 
