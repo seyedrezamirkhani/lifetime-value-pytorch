@@ -17,6 +17,29 @@ python -m ipykernel install --sys-prefix --name lifetime-value-pytorch \
   --display-name "Python (Lifetime Value PyTorch)"
 ```
 
+## CUDA setup
+
+Keep the CPU environment and create a separate Python 3.12 environment and Jupyter kernel for the CUDA 12.8 wheel. [PyTorch wheel index](https://pytorch.org/get-started/previous-versions/#v2100)
+
+```bash
+python3.12 -m venv .venv-torch-gpu
+.venv-torch-gpu/bin/python -m pip install 'torch==2.10.0+cu128' \
+  --index-url https://download.pytorch.org/whl/cu128
+.venv-torch-gpu/bin/python -m pip install -r requirements.txt
+.venv-torch-gpu/bin/python -m ipykernel install --sys-prefix \
+  --name lifetime-value-pytorch-gpu --display-name "Python (Lifetime Value PyTorch CUDA)"
+
+nvidia-smi
+for venv in .venv .venv-torch-gpu; do
+  env -u LD_LIBRARY_PATH "$venv/bin/python" -m pip check
+  env -u LD_LIBRARY_PATH "$venv/bin/python" -m unittest discover -s lifetime_value -p '*_test.py' -v
+done
+```
+
+Kaggle regression and KDD regression use CPU by default. Select the GPU kernel and set `LTV_DEVICE=cuda:0` to run either notebook on CUDA. The notebook raises an error if the requested CUDA device is unavailable. Set `LTV_BENCHMARK_EPOCHS` for a fixed-length run. The learning-rate scheduler and KDD best-checkpoint tracking still run, and ordinary runs retain ten-epoch early stopping.
+
+On the NVIDIA RTX A5000 with driver 580.178.04, PyTorch 2.10.0+cu128 reported CUDA 12.8 and executed an embedding DNN forward pass, ZILN backward pass, and Adam update on `cuda:0`. `pip check` passed in both environments. The CPU suite passed seven tests with the CUDA case skipped, and the GPU suite passed all eight. Across all seven TensorFlow reference cases on CUDA, the maximum relative differences were `2.06e-7` for the loss and `7.05e-8` for expected spend.
+
 ## ZILN in a training loop
 
 ```python
@@ -119,6 +142,73 @@ Values are means ± sample standard deviations across seeds 123, 124, and 125. M
 | ZILN | Keras 3 / PyTorch | 6.33 ± 3.21 | 16.33 ± 3.21 | 0.35117 ± 0.00029 | 0.37248 ± 0.01353 | 22.29526 ± 0.04397 | 0.13969 ± 0.06272 | 5.85% ± 2.28 pp | 0.76813 ± 0.02128 |
 
 Executed notebooks and metrics are under `notebooks/kdd_cup_98/tmp/executed/pytorch-native/`, grouped by objective and seed. In that directory, `runs.csv` contains the native metrics, `comparison.csv` contains all three implementations' per-seed results, and `summary.csv` contains the means and sample standard deviations.
+
+## CPU and RTX A5000 benchmark
+
+The comparison uses the staged data and the CPU baseline at commit `3941f9d` on an Intel Xeon W-2255 and an NVIDIA RTX A5000. Both devices use seed 123, the same CPU-initialized weights and CPU-generated shuffle orders, float32 with CUDA TF32 disabled, and per-tensor Adam or NAdam updates. CUDA transfers the initialized weights, tensors, and epoch indices to the selected device. The runs use eager execution with two CPU threads. The loop reads the scalar loss after each batch, which synchronizes the CUDA device. Device kernels can differ in rounding and reduction order, including CUDA embedding gradients.
+
+Training time covers the fit loop, per-epoch validation, scheduling, and KDD best-weight restoration. CUDA synchronizes before and after that section. Total time covers the `nbconvert` command, including kernel startup, input preparation, training, scoring, and writing the executed notebook. Timings come from one sequential run per device and workload. [PyTorch matmul precision](https://docs.pytorch.org/docs/2.10/generated/torch.set_float32_matmul_precision.html) · [CUDA synchronization](https://docs.pytorch.org/docs/2.10/generated/torch.cuda.synchronize.html)
+
+From the repository root, run each workload with its fixed epoch count.
+
+```bash
+repo_root=$PWD
+export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
+runtime_dir=$(mktemp -d)
+export IPYTHONDIR="$runtime_dir/ipython" JUPYTER_RUNTIME_DIR="$runtime_dir/jupyter"
+export MPLCONFIGDIR="$runtime_dir/matplotlib" PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -c 'import matplotlib.font_manager'
+for workload in kaggle_acquire_valued_shoppers_challenge kdd_cup_98; do
+  if [ "$workload" = kdd_cup_98 ]; then
+    cat notebooks/kdd_cup_98/tmp/kdd_cup_98/{cup98LRN.txt,cup98VAL.txt,valtargt.txt} > /dev/null
+  else
+    cat notebooks/"$workload"/tmp/acquire-valued-shoppers-challenge/customer_level_data_company_103600030.csv > /dev/null
+  fi
+  for target in cpu cuda; do
+    (
+      cd "$repo_root/notebooks/$workload"
+      run_dir="tmp/executed/pytorch-benchmark/$target"
+      mkdir -p "$run_dir"
+      if [ "$target" = cpu ]; then
+        venv=.venv
+        kernel=lifetime-value-pytorch
+        export LTV_DEVICE=cpu CUDA_VISIBLE_DEVICES=-1
+      else
+        venv=.venv-torch-gpu
+        kernel=lifetime-value-pytorch-gpu
+        export LTV_DEVICE=cuda:0 CUDA_VISIBLE_DEVICES=0
+      fi
+      if [ "$workload" = kdd_cup_98 ]; then
+        export LTV_BENCHMARK_EPOCHS=17 LTV_KDD_LOSS=mse LTV_KDD_SEED=123
+        export LTV_KDD_OUTPUT_DIR="$run_dir/metrics"
+      else
+        export LTV_BENCHMARK_EPOCHS=167
+        export KAGGLE_DATA_DIR=./tmp/acquire-valued-shoppers-challenge
+        export LTV_KAGGLE_OUTPUT_DIR="$run_dir/metrics"
+      fi
+      env -u LD_LIBRARY_PATH /usr/bin/time -f '%e' -o "$run_dir/elapsed-seconds.txt" \
+        "$repo_root/$venv/bin/python" -m nbconvert --to notebook --execute regression.ipynb \
+        --output regression.executed.ipynb --output-dir "$run_dir" \
+        --ExecutePreprocessor.kernel_name="$kernel" --ExecutePreprocessor.timeout=3600
+    )
+  done
+done
+```
+
+### Benchmark results
+
+The CPU runs reproduced the saved validation and prediction metrics from `3941f9d` exactly. Kaggle scores the final weights, and KDD scores the restored best checkpoint. On both devices, KDD restored epoch 7 and reproduced its best logged validation loss with a difference of `0.0`.
+
+| Workload | Device | Batch | Epochs | Best epoch | Training (s) | Total notebook (s) | Scored validation loss | Prediction MSE | Normalized Gini | Decile MAPE | Mean prediction |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kaggle DNN/ZILN | CPU | 1,024 | 167 | 157 | 63.54 | 71.40 | 4.170443 | — | 0.46249 | 5.98% | 41.37389 |
+| Kaggle DNN/ZILN | RTX A5000 | 1,024 | 167 | 144 | 87.77 | 96.96 | 4.170550 | — | 0.46235 | 5.97% | 41.38689 |
+| KDD MSE | CPU | 2,048 | 17 | 7 | 11.01 | 26.52 | 22.183360 | 22.183360 | 0.17072 | 23.59% | 0.69107 |
+| KDD MSE | RTX A5000 | 2,048 | 17 | 7 | 11.86 | 28.63 | 22.174236 | 22.174236 | 0.17487 | 16.30% | 0.72227 |
+
+CPU was faster for both workloads in training and end to end. The A5000 took 1.38× the CPU training time for Kaggle and 1.08× for KDD. These timings cover one eager float32 run per workload and device at the specified batch sizes.
+
+Each notebook directory has `tmp/executed/pytorch-benchmark/cpu/` and `tmp/executed/pytorch-benchmark/cuda/`, with the executed notebook, metrics, and elapsed time. The Kaggle benchmark directory also contains `cpu-gpu-comparison.csv` with full-precision metrics and `cuda-verification.log`. [Kaggle benchmark artifacts](notebooks/kaggle_acquire_valued_shoppers_challenge/tmp/executed/pytorch-benchmark/) · [KDD benchmark artifacts](notebooks/kdd_cup_98/tmp/executed/pytorch-benchmark/)
 
 ## Authors
 

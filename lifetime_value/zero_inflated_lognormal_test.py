@@ -53,6 +53,16 @@ class ZeroInflatedLognormalTest(unittest.TestCase):
     self.assertEqual(pred.dtype, torch.float32)
     np.testing.assert_allclose(pred.numpy(), REFERENCE_PRED, rtol=1e-6, atol=0)
 
+  @unittest.skipUnless(torch.cuda.is_available(), 'CUDA is unavailable')
+  def test_cuda_matches_tensorflow(self):
+    logits = torch.tensor(REFERENCE_LOGITS, device='cuda:0')
+    loss = zero_inflated_lognormal_loss(REFERENCE_LABELS, logits)
+    pred = zero_inflated_lognormal_pred(logits)
+    self.assertEqual(loss.device, logits.device)
+    self.assertEqual(pred.device, logits.device)
+    np.testing.assert_allclose(loss.cpu().numpy(), REFERENCE_LOSS, rtol=1e-6, atol=0)
+    np.testing.assert_allclose(pred.cpu().numpy(), REFERENCE_PRED, rtol=1e-6, atol=0)
+
   def test_scale_floor_applies_only_to_loss(self):
     logits = [[0., -5e-8, -25.]]
     loss = zero_inflated_lognormal_loss([[1.]], logits)

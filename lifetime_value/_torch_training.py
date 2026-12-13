@@ -24,6 +24,24 @@ from torch import nn
 from .zero_inflated_lognormal import zero_inflated_lognormal_loss
 
 
+def resolve_device(name):
+  """Return the requested CPU or CUDA device, with CUDA availability checked."""
+  device = torch.device(name)
+  if device.type == 'cpu':
+    return device
+  if device.type != 'cuda':
+    raise ValueError(f'Expected a CPU or CUDA device, got {name!r}.')
+  if not torch.cuda.is_available():
+    raise RuntimeError('CUDA was requested but is unavailable. Use the CUDA-enabled '
+                       'PyTorch kernel with a visible NVIDIA GPU, or set LTV_DEVICE=cpu.')
+  index = 0 if device.index is None else device.index
+  device_count = torch.cuda.device_count()
+  if index >= device_count:
+    raise RuntimeError(f'CUDA device cuda:{index} is unavailable. '
+                       f'{device_count} CUDA device(s) visible.')
+  return torch.device('cuda', index)
+
+
 class EmbeddingDNN(nn.Module):
   """Combine categorical embeddings and numeric features in a dense network."""
 
@@ -96,7 +114,8 @@ def run_epoch(model, loss_fn, data, batch_size, optimizer=None):
   features, labels = data
   training = optimizer is not None
   model.train(training)
-  rows = (torch.randperm(len(labels), device=labels.device) if training
+  # Use the CPU RNG for the same permutation on either training device.
+  rows = (torch.randperm(len(labels), device='cpu').to(labels.device) if training
           else torch.arange(len(labels), device=labels.device))
   total_loss = 0.0
   with torch.set_grad_enabled(training):
@@ -113,8 +132,8 @@ def run_epoch(model, loss_fn, data, batch_size, optimizer=None):
 
 
 def fit(model, optimizer, loss_fn, train, validation, *, batch_size, epochs,
-        restore_best=False):
-  """Train with validation-loss scheduling and ten-epoch early stopping."""
+        restore_best=False, early_stopping=True):
+  """Train with validation-loss scheduling and optional ten-epoch early stopping."""
   # The scheduler reduces the rate after more than patience bad epochs.
   scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
       optimizer, factor=0.1, patience=9, threshold=1e-4,
@@ -139,7 +158,7 @@ def fit(model, optimizer, loss_fn, train, validation, *, batch_size, epochs,
       epochs_without_improvement = 0
       if restore_best:
         best_weights = deepcopy(model.state_dict())
-    else:
+    elif early_stopping:
       epochs_without_improvement += 1
       if epochs_without_improvement >= 10:
         print(f'Early stopping at epoch {epoch}.')
