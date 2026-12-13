@@ -4,6 +4,12 @@ This repository implements the zero-inflated lognormal (ZILN) loss and expected-
 
 ZILN combines a point mass at zero with a lognormal distribution for positive spend. The model outputs a positive-spend logit, a lognormal location, and an unconstrained scale. [A Deep Probabilistic Model for Customer Lifetime Value Prediction](https://arxiv.org/abs/1912.07753) · [Google's original implementation](https://github.com/google/lifetime_value) · [TensorFlow 2.22 port](https://github.com/seyedrezamirkhani/lifetime_value) · [Keras 3 port](https://github.com/seyedrezamirkhani/lifetime-value-keras)
 
+## Release 0.3.0
+
+Version 0.3.0 is the native PyTorch release, tagged `v0.3.0`. It includes all four Kaggle model notebooks, both KDD regression objectives, and optional CUDA runs for Kaggle and KDD regression. The Keras and JAX dependency extras were removed. When migrating a training loop from the earlier Keras version, use the per-example loss as shown in [ZILN in a training loop](#ziln-in-a-training-loop).
+
+To refresh an existing editable installation after changing versions, rerun `python -m pip install -r requirements.txt` with the intended environment active.
+
 ## CPU setup
 
 Use Python 3.12 and the `lifetime-value-pytorch` Jupyter kernel. From the repository root, run the following for a fresh Linux CPU environment. With the staged environment, activate the existing `.venv`.
@@ -208,7 +214,7 @@ The CPU runs reproduced the saved validation and prediction metrics from `3941f9
 
 CPU was faster for both workloads in training and end to end. The A5000 took 1.38× the CPU training time for Kaggle and 1.08× for KDD. These timings cover one eager float32 run per workload and device at the specified batch sizes.
 
-Each notebook directory has `tmp/executed/pytorch-benchmark/cpu/` and `tmp/executed/pytorch-benchmark/cuda/`, with the executed notebook, metrics, and elapsed time. The Kaggle benchmark directory also contains `cpu-gpu-comparison.csv` with full-precision metrics and `cuda-verification.log`. [Kaggle benchmark artifacts](notebooks/kaggle_acquire_valued_shoppers_challenge/tmp/executed/pytorch-benchmark/) · [KDD benchmark artifacts](notebooks/kdd_cup_98/tmp/executed/pytorch-benchmark/)
+The benchmark commands write the executed notebooks, per-run metrics, and elapsed times to `tmp/executed/pytorch-benchmark/cpu/` and `tmp/executed/pytorch-benchmark/cuda/` under each notebook directory. During release verification, the Kaggle benchmark directory also received `cpu-gpu-comparison.csv` and `cuda-verification.log`. The staged data and generated outputs live under Git-ignored `tmp/` directories.
 
 ## Authors
 
