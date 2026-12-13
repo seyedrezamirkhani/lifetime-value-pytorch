@@ -15,9 +15,8 @@
 # Lint as: python3
 import unittest
 
-from keras import backend
-from keras import ops
 import numpy as np
+import torch
 
 from lifetime_value.zero_inflated_lognormal import zero_inflated_lognormal_loss
 from lifetime_value.zero_inflated_lognormal import zero_inflated_lognormal_pred
@@ -45,24 +44,32 @@ REFERENCE_PRED = np.array([
 class ZeroInflatedLognormalTest(unittest.TestCase):
 
   def test_loss_matches_tensorflow(self):
-    loss = ops.convert_to_numpy(
-        zero_inflated_lognormal_loss(REFERENCE_LABELS, REFERENCE_LOGITS))
-    self.assertEqual(loss.dtype, np.float32)
-    np.testing.assert_allclose(loss, REFERENCE_LOSS, rtol=1e-6, atol=0)
+    loss = zero_inflated_lognormal_loss(REFERENCE_LABELS, REFERENCE_LOGITS)
+    self.assertEqual(loss.dtype, torch.float32)
+    np.testing.assert_allclose(loss.numpy(), REFERENCE_LOSS, rtol=1e-6, atol=0)
 
   def test_prediction_matches_tensorflow(self):
-    pred = ops.convert_to_numpy(zero_inflated_lognormal_pred(REFERENCE_LOGITS))
-    self.assertEqual(pred.dtype, np.float32)
-    np.testing.assert_allclose(pred, REFERENCE_PRED, rtol=1e-6, atol=0)
+    pred = zero_inflated_lognormal_pred(REFERENCE_LOGITS)
+    self.assertEqual(pred.dtype, torch.float32)
+    np.testing.assert_allclose(pred.numpy(), REFERENCE_PRED, rtol=1e-6, atol=0)
 
   def test_scale_floor_applies_only_to_loss(self):
-    self.addCleanup(backend.set_epsilon, backend.epsilon())
-    backend.set_epsilon(0.25)
-    logits = [[0., 0., -25.]]
-    loss = ops.convert_to_numpy(zero_inflated_lognormal_loss([[1.]], logits))
-    pred = ops.convert_to_numpy(zero_inflated_lognormal_pred(logits))
-    np.testing.assert_allclose(loss, [0.9189385], rtol=1e-6)
-    np.testing.assert_array_equal(pred, [[0.5]])
+    logits = [[0., -5e-8, -25.]]
+    loss = zero_inflated_lognormal_loss([[1.]], logits)
+    pred = zero_inflated_lognormal_pred(logits)
+    np.testing.assert_allclose(loss.numpy(), [-6.446962], rtol=1e-6)
+    # At this location the floored scale would round the prediction to 0.5.
+    self.assertLess(pred.item(), 0.5)
+
+  def test_backward_masks_zero_spend_and_preserves_tensor_device(self):
+    logits = torch.tensor([[[0., 1e20, -25.], [0., .5, .6]]],
+                          dtype=torch.float64, requires_grad=True)
+    loss = zero_inflated_lognormal_loss([[[0.], [1.5]]], logits)
+    self.assertEqual(loss.shape, (1, 2))
+    self.assertEqual(loss.device, logits.device)
+    loss.mean().backward()
+    self.assertTrue(torch.isfinite(logits.grad).all())
+    torch.testing.assert_close(logits.grad[0, 0], logits.new_tensor([.25, 0., 0.]))
 
   def test_loss_rejects_incompatible_shapes(self):
     with self.assertRaises(ValueError):

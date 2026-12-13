@@ -1,8 +1,8 @@
-# Customer Lifetime Value with Keras 3
+# Customer Lifetime Value with PyTorch
 
-This is a standalone Keras 3 port of [Google's Customer Lifetime Value project](https://github.com/google/lifetime_value). The Kaggle notebooks run in the PyTorch environment, and the Kaggle regression notebook also runs on JAX from the same source. KDD regression is verified on PyTorch with both MSE and ZILN.
+This repository ports the zero-inflated lognormal (ZILN) model and the Kaggle regression notebook from Google's Customer Lifetime Value project to native PyTorch. [Original project](https://github.com/google/lifetime_value)
 
-The ZILN model combines a point mass at zero with a lognormal distribution for positive spend. Its three outputs are the positive-spend logit, the lognormal location, and the unconstrained scale. The loss and expected-spend prediction use `keras.ops`.
+The ZILN model combines a point mass at zero with a lognormal distribution for positive spend. Its three logits are the positive-spend logit, the lognormal location, and the unconstrained scale. The loss returns one float32 value per example. Expected spend returns a float32 tensor with one column.
 
 Wang, Xiaojing, Liu, Tianqi, and Miao, Jingang (2019). [A Deep Probabilistic Model for Customer Lifetime Value Prediction](https://arxiv.org/abs/1912.07753).
 
@@ -14,45 +14,51 @@ From the repository root, create a Python 3.12 environment for PyTorch.
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-export KERAS_BACKEND=torch
 ```
 
-On Linux, to use the CPU-only PyTorch wheel, run `python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu` before installing `requirements.txt`. For Conda, run `conda env create -f environment.yml` and `conda activate lifetime-value-keras`.
+On Linux, to use the CPU-only PyTorch wheel, run `python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu` before installing `requirements.txt`. For Conda, run `conda env create -f environment.yml` and `conda activate lifetime-value-pytorch`.
 
-For a separate JAX CPU environment, run these commands from the repository root.
+## ZILN in a training loop
 
-```bash
-python3.12 -m venv .venv-jax
-.venv-jax/bin/python -m pip install -r requirements-jax.txt
+```python
+from lifetime_value import zero_inflated_lognormal_loss, zero_inflated_lognormal_pred
+
+logits = model(features)  # Shape (batch_size, 3)
+loss = zero_inflated_lognormal_loss(labels.reshape(-1, 1), logits).mean()
+loss.backward()
+expected_spend = zero_inflated_lognormal_pred(logits.detach())  # Shape (batch_size, 1)
 ```
-
-Set `KERAS_BACKEND` before importing Keras or `lifetime_value`. Compile a model with `loss=ltv.zero_inflated_lognormal_loss` and pass labels shaped `(batch_size, 1)`. Convert the three model outputs to expected spend with `keras.ops.convert_to_numpy(ltv.zero_inflated_lognormal_pred(logits))`.
 
 Run the unit tests from the repository root. The ZILN tests use fixed TensorFlow 2.22.0 outputs from reference commit `5464946`.
 
 ```bash
-KERAS_BACKEND=torch .venv/bin/python -m unittest discover -s lifetime_value -p '*_test.py' -v
-KERAS_BACKEND=jax .venv-jax/bin/python -m unittest discover -s lifetime_value -p '*_test.py' -v
+.venv/bin/python -m unittest discover -s lifetime_value -p '*_test.py' -v
 ```
 
-## Notebook runs
+All seven reference cases were rerun on TensorFlow 2.22.0 CPU. PyTorch 2.10.0 CPU matched them within a relative difference of `2.06e-7` for loss and `7.05e-8` for expected spend.
 
-Run each notebook from its own directory. For the Kaggle models, place the cached `customer_level_data_company_103600030.csv` and `customer_level_data_company_104900040.csv` in `tmp/acquire-valued-shoppers-challenge/`, or point `KAGGLE_DATA_DIR` to the prepared cache. The [Kaggle preprocessing notebook](./notebooks/kaggle_acquire_valued_shoppers_challenge/preprocess_data.ipynb) accepts the 20 cached `transactions_company_*.csv` files in the same input location. To download the raw transactions, configure the [Kaggle CLI](https://github.com/Kaggle/kaggle-cli) and accept the competition rules.
+## Kaggle regression on CPU
 
-For KDD, place `cup98LRN.txt`, `cup98VAL.txt`, and `valtargt.txt` in `notebooks/kdd_cup_98/tmp/kdd_cup_98/`.
-
-From either dataset's notebook directory, set `KERAS_BACKEND` and use the corresponding environment. For example, these commands run the Kaggle regression notebook on both backends and save separate results.
+From the repository root, use the staged `customer_level_data_company_103600030.csv` in the notebook's `tmp/acquire-valued-shoppers-challenge/` directory. Set `KAGGLE_DATA_DIR` to use another cache. The notebook uses the existing 80/20 split with `random_state=123`. [Kaggle regression notebook](./notebooks/kaggle_acquire_valued_shoppers_challenge/regression.ipynb)
 
 ```bash
-KERAS_BACKEND=torch ../../.venv/bin/python -m nbconvert --to notebook \
-  --execute regression.ipynb --output-dir=tmp/executed/torch --ExecutePreprocessor.timeout=3600
-KERAS_BACKEND=jax ../../.venv-jax/bin/python -m nbconvert --to notebook \
-  --execute regression.ipynb --output-dir=tmp/executed/jax --ExecutePreprocessor.timeout=3600
+source .venv/bin/activate
+cd notebooks/kaggle_acquire_valued_shoppers_challenge
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 PYTHONPATH=../.. \
+  python -m nbconvert --to notebook --execute regression.ipynb \
+  --output regression.executed.ipynb --output-dir=tmp/executed/pytorch-native \
+  --ExecutePreprocessor.timeout=3600
 ```
 
-The model notebooks save metrics under `tmp/executed/<backend>/metrics/`. To reproduce the two Kaggle data runs, set `KAGGLE_PREPROCESS_OUTPUT_DIR=./tmp/executed/torch/prepared` for `preprocess_data.ipynb`, then set `KAGGLE_DATA_DIR=./tmp/executed/torch/prepared` for `post_processing.ipynb`. Both data notebooks use pandas. The export writes to the `postgres-clv/` subdirectory of its input folder.
+The metrics CSV is saved to `tmp/executed/pytorch-native/metrics/regression/103600030/dnn_regression_ziln.csv`.
 
-## Verified results
+The default DNN/ZILN run trained on 180,145 customers and evaluated on 45,037. It stopped after 167 epochs with a final validation loss of 4.170443, normalized Gini of 0.46249, and decile MAPE of 5.98%. Mean predicted spend was 41.37, and mean observed spend was 39.30.
+
+## Historical Keras verification
+
+The remaining results and commands describe the Keras 3 port at commit `9ab495e`. Use that revision's setup for the historical Keras PyTorch and JAX runs.
+
+### Verified results
 
 All six tests passed on Keras 3.16.0 with PyTorch 2.10.0 CPU and with JAX 0.12.1 CPU in separate Python 3.12 environments. Across seven fixed cases with zero and positive labels and small scales, the maximum relative difference from TensorFlow 2.22.0 was `2.06e-7` for ZILN loss and `7.05e-8` for expected spend on each backend.
 
@@ -72,7 +78,7 @@ The Kaggle splits use `random_state=123`. The held-out notebooks reserve 20% of 
 
 On Kaggle regression, validation ZILN loss finished at 4.1715 after 97 epochs on PyTorch and 4.1733 after 47 epochs on JAX. The saved TensorFlow run finished at 4.1708 after 187 epochs. Mean predicted spend was 41.32 on PyTorch, 40.86 on JAX, and 41.50 on TensorFlow. The PyTorch and JAX runs used training seed 123. The saved TensorFlow Kaggle regression run used unseeded training.
 
-## KDD restored-checkpoint comparison
+### KDD restored-checkpoint comparison
 
 The KDD notebook ran with MSE and ZILN on the PyTorch CPU backend for seeds 123, 124, and 125. The six trials reuse the cached official split of 95,412 training and 96,367 validation donors. They match the TensorFlow comparison's preprocessing, embedding and dense architecture, Nadam at 0.001, batch size 2,048, 200-epoch cap, and validation-loss learning-rate callback. Early stopping uses `patience=10` and `restore_best_weights=True`. [KDD regression notebook](./notebooks/kdd_cup_98/regression.ipynb)
 
@@ -112,7 +118,7 @@ The historical single-seed PyTorch MSE run reported 36.30% decile MAPE at the fi
 
 The executed notebooks and individual metrics CSVs are under `notebooks/kdd_cup_98/tmp/checkpoint-comparison/`. That directory also contains `runs.csv` with the full PyTorch results, `comparison.csv` with the paired TensorFlow results and differences, and `summary.csv` with group statistics.
 
-## GPU verification on the RTX A5000
+### GPU verification on the RTX A5000
 
 **Use CPU by default for the workloads tested on this machine.** It was faster for both Kaggle runs, and the A5000 saved about two seconds of KDD training in the seed 123 run. The instructions below reproduce the verified GPU setup.
 
@@ -176,7 +182,7 @@ env -u LD_LIBRARY_PATH CUDA_VISIBLE_DEVICES=0 KERAS_BACKEND=torch \
   --output-dir="$run_dir" --ExecutePreprocessor.timeout=3600
 ```
 
-### Verified workloads and timing method
+#### Verified workloads and timing method
 
 Both GPU environments passed `pip check` and all six unit tests with Keras 3.16.0 and Python 3.12.3. A Keras dense model completed a training step and forward pass with its weights and outputs on `cuda:0`, the RTX A5000 running NVIDIA driver `580.178.04`. PyTorch reported CUDA 12.8, and JAX used the 0.12.1 CUDA plugin with the 12.9.79 CUDA runtime wheel.
 

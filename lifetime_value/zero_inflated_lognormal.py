@@ -16,10 +16,13 @@
 """Zero-inflated lognormal loss and mean for lifetime value prediction."""
 import math
 
-from keras import backend
-from keras import ops
+import torch
+from torch.nn import functional as F
 
 __all__ = ['zero_inflated_lognormal_loss', 'zero_inflated_lognormal_pred']
+
+# TensorFlow's default Keras epsilon determines the likelihood scale floor.
+_MIN_SCALE = math.sqrt(1e-7)
 
 
 def zero_inflated_lognormal_pred(logits):
@@ -28,40 +31,40 @@ def zero_inflated_lognormal_pred(logits):
   The last axis of logits contains the positive-spend logit, lognormal
   location, and unconstrained scale. The mean uses the softplus scale.
   """
-  logits = ops.convert_to_tensor(logits, dtype='float32')
-  positive_probs = ops.sigmoid(logits[..., :1])
-  loc = logits[..., 1:2]
-  scale = ops.softplus(logits[..., 2:])
-  return positive_probs * ops.exp(loc + 0.5 * ops.square(scale))
+  logits = torch.as_tensor(logits, dtype=torch.float32)
+  positive_logit, loc, raw_scale = logits.unbind(dim=-1)
+  scale = F.softplus(raw_scale)
+  mean = positive_logit.sigmoid() * (loc + 0.5 * scale.square()).exp()
+  return mean.unsqueeze(-1)
 
 
 def zero_inflated_lognormal_loss(labels, logits):
-  """Returns the per-example negative log likelihood for Keras model.compile.
+  """Returns the per-example negative log likelihood as a float32 tensor.
 
   Labels have shape (..., 1) and logits have shape (..., 3) with matching
   leading dimensions. The lognormal term applies only to positive labels.
+  Average the returned losses before calling backward for a batch.
   """
-  labels = ops.convert_to_tensor(labels, dtype='float32')
-  logits = ops.convert_to_tensor(logits, dtype='float32')
-  if (not labels.shape or len(labels.shape) != len(logits.shape)
+  logits = torch.as_tensor(logits, dtype=torch.float32)
+  labels = torch.as_tensor(labels, dtype=torch.float32, device=logits.device)
+  if (labels.ndim == 0 or labels.ndim != logits.ndim
       or labels.shape[-1] != 1 or logits.shape[-1] != 3
-      or any(a is not None and b is not None and a != b
-             for a, b in zip(labels.shape[:-1], logits.shape[:-1]))):
+      or labels.shape[:-1] != logits.shape[:-1]):
     raise ValueError(
         'Expected labels of shape (..., 1) and logits of shape (..., 3) '
         f'with matching leading dimensions. Got {labels.shape} and {logits.shape}.')
 
+  labels = labels.squeeze(-1)
   positive = labels > 0
-  positive_logits = logits[..., :1]
-  classification_loss = ops.softplus(
-      ops.where(positive, -positive_logits, positive_logits))
+  positive_logit, loc, raw_scale = logits.unbind(dim=-1)
+  classification_loss = F.softplus(
+      torch.where(positive, -positive_logit, positive_logit))
 
-  loc = logits[..., 1:2]
-  # Keep the reference scale floor in the likelihood for numerical stability.
-  scale = ops.maximum(ops.softplus(logits[..., 2:]), math.sqrt(backend.epsilon()))
-  log_labels = ops.log(ops.where(positive, labels, 1.0))
+  # Mask unused regression inputs before computing the log likelihood.
+  loc = torch.where(positive, loc, 0.0)
+  scale = F.softplus(torch.where(positive, raw_scale, 0.0)).clamp_min(_MIN_SCALE)
+  log_labels = torch.where(positive, labels, 1.0).log()
   standardized = (log_labels - loc) / scale
-  regression_loss = (0.5 * ops.square(standardized) + ops.log(scale)
+  regression_loss = (0.5 * standardized.square() + scale.log()
                      + 0.5 * math.log(2.0 * math.pi) + log_labels)
-  loss = classification_loss + ops.where(positive, regression_loss, 0.0)
-  return ops.squeeze(loss, axis=-1)
+  return classification_loss + torch.where(positive, regression_loss, 0.0)

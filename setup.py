@@ -20,7 +20,7 @@ from setuptools import setup
 setup(
     name='lifetime_value',
     version='0.2.2',
-    description='Customer lifetime value models for Keras 3',
+    description='Customer lifetime value models for PyTorch',
     author='Google LLC',
     author_email='no-reply@google.com',
     url='https://github.com/google/lifetime_value',
@@ -28,14 +28,14 @@ setup(
     packages=find_packages(),
     python_requires='>=3.10,<3.15',
     install_requires=[
-        'keras>=3.16,<4',
         'numpy>=1.26',
         'pandas>=2.2.3',
         'scikit-learn>=1.5.2',
+        'torch>=2.10,<3',
     ],
     extras_require={
-        'torch': ['torch>=2.10,<3'],
-        'jax': ['jax>=0.12.1,<0.13'],
+        'keras': ['keras>=3.16,<4'],
+        'jax': ['keras>=3.16,<4', 'jax>=0.12.1,<0.13'],
         'notebooks': [
             'ipykernel',
             'jupyterlab',

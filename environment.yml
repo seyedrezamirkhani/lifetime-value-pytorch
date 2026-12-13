@@ -1,4 +1,4 @@
-name: lifetime-value-keras
+name: lifetime-value-pytorch
 channels:
   - defaults
 dependencies:
